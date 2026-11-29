@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace AiCare.Domain;
 
 public enum UserRole
@@ -18,6 +20,7 @@ public enum RiskLevel
     High
 }
 
+[JsonConverter(typeof(JsonStringEnumConverter<VisitStatus>))]
 public enum VisitStatus
 {
     Scheduled,
