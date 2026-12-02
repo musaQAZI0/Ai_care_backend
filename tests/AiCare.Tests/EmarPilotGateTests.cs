@@ -38,4 +38,23 @@ public sealed class EmarPilotGateTests
         var disabled = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         Assert.False(EmarPilotGate.IsEnabledForBranch(disabled, approved));
     }
+
+    [Fact]
+    public void SyntheticUatGateRequiresStagingAndExactTenantScope()
+    {
+        var organization = Guid.NewGuid();
+        var branch = Guid.NewGuid();
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["MedicationSafety:UatSimulationEnabled"] = "true",
+            ["MedicationSafety:UatOrganizationId"] = organization.ToString(),
+            ["MedicationSafety:UatBranchId"] = branch.ToString()
+        }).Build();
+
+        Assert.True(EmarPilotGate.IsSyntheticUatEnabled(configuration, "Staging", organization, branch));
+        Assert.True(EmarPilotGate.IsEnabledForScope(configuration, "Staging", organization, branch));
+        Assert.False(EmarPilotGate.IsSyntheticUatEnabled(configuration, "Production", organization, branch));
+        Assert.False(EmarPilotGate.IsSyntheticUatEnabled(configuration, "Staging", Guid.NewGuid(), branch));
+        Assert.False(EmarPilotGate.IsSyntheticUatEnabled(configuration, "Staging", organization, Guid.NewGuid()));
+    }
 }

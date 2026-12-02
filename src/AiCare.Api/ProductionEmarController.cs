@@ -14,7 +14,7 @@ namespace AiCare.Api;
 [ApiController]
 [Authorize(Policy="Phase1User")]
 [Route("api/phase1/emar-safety")]
-public sealed partial class ProductionEmarController(CareDbContext db,ITenantContext tenant,ICurrentUserContext user,IConfiguration configuration,IMedicationDecisionSupport decisionSupport):ControllerBase
+public sealed partial class ProductionEmarController(CareDbContext db,ITenantContext tenant,ICurrentUserContext user,IConfiguration configuration,IWebHostEnvironment environment,IMedicationDecisionSupport decisionSupport):ControllerBase
 {
  [HttpGet("decision-support/status")]
  public IActionResult DecisionSupportStatus()=>Ok(new
@@ -27,14 +27,37 @@ public sealed partial class ProductionEmarController(CareDbContext db,ITenantCon
  [HttpGet("clinical-live/readiness")]
  public IActionResult ClinicalLiveReadiness()
  {
-  var branchConfigured=Guid.TryParse(configuration["MedicationSafety:PilotBranchId"],out var configuredBranch)&&configuredBranch!=Guid.Empty;
+  var currentBranch=tenant.BranchId??(tenant.IsOrganizationWide?TenantDefaults.BranchId:Guid.Empty);
+  var syntheticUat=EmarPilotGate.IsSyntheticUatEnabled(configuration,environment.EnvironmentName,tenant.OrganizationId,currentBranch);
+  if(syntheticUat)
+  {
+   var controlledDrugSimulation=configuration.GetValue<bool>("MedicationSafety:UatControlledDrugSimulationEnabled");
+   var uatChecks=new[]
+   {
+    new { key="uat_simulation", complete=true, evidence="MedicationSafety:UatSimulationEnabled (Staging only)" },
+    new { key="uat_organization", complete=true, evidence="MedicationSafety:UatOrganizationId matches current tenant" },
+    new { key="uat_branch", complete=true, evidence="MedicationSafety:UatBranchId matches current branch" },
+    new { key="uat_controlled_drug_simulation", complete=controlledDrugSimulation, evidence="MedicationSafety:UatControlledDrugSimulationEnabled (synthetic records only)" }
+   };
+   return Ok(new
+   {
+    ready=uatChecks.All(x=>x.complete),
+    mode="SyntheticUatSimulation",
+    checks=uatChecks,
+    message=uatChecks.All(x=>x.complete)
+     ? "Full synthetic eMAR UAT is enabled only for this staging tenant and branch. This is not clinical-live approval."
+     : "Synthetic eMAR UAT is scoped correctly, but controlled-drug simulation remains disabled."
+   });
+  }
+  var branchConfigured=Guid.TryParse(configuration["MedicationSafety:PilotBranchId"],out var configuredBranch)&&
+    configuredBranch!=Guid.Empty&&configuredBranch==currentBranch;
   var clinicalSafetyApproved=configuration.GetValue<bool>("MedicationSafety:ClinicalSafetyApproved");
   var downtimeValidated=configuration.GetValue<bool>("MedicationSafety:DowntimeProcedureValidated");
   var controlledDrugWorkflowValidated=configuration.GetValue<bool>("MedicationSafety:ControlledDrugWorkflowValidated");
   var checks=new[]
   {
    new { key="production_flag", complete=configuration.GetValue<bool>("MedicationSafety:EmarProductionEnabled"), evidence="MedicationSafety:EmarProductionEnabled" },
-   new { key="pilot_branch", complete=branchConfigured, evidence="MedicationSafety:PilotBranchId" },
+   new { key="pilot_branch", complete=branchConfigured, evidence="MedicationSafety:PilotBranchId must match the current branch" },
    new { key="clinical_safety_approval", complete=clinicalSafetyApproved, evidence="MedicationSafety:ClinicalSafetyApproved" },
    new { key="downtime_procedure", complete=downtimeValidated, evidence="MedicationSafety:DowntimeProcedureValidated" },
    new { key="controlled_drug_workflow", complete=controlledDrugWorkflowValidated, evidence="MedicationSafety:ControlledDrugWorkflowValidated" }
@@ -114,12 +137,12 @@ public sealed partial class ProductionEmarController(CareDbContext db,ITenantCon
    if(mar.Value.ProfileVersion!=profile.Value.Version&&(mar.Value.ProfileVersion is not null||await HasAppliedMedicationChange(mar.Value.Medication,token)))
     return await ConflictBlock(marId,"emar.stale_medication_schedule","This MAR dose was scheduled against an older medication version. Review and reschedule it before administration.",token);
   }
-  if(outcome=="Administered"&&configuration.GetValue<bool>("MedicationSafety:ClinicalSafetyApproved"))
+  if(outcome=="Administered"&&ClinicalSafetyRulesEnabled())
   {
    if(user.CareWorkerId is null)return await ConflictBlock(marId,"emar.actor_competency_block","Clinical administration requires the recording actor's linked care-worker identity and current route competency.",token);
    if(await MedicationAuthorization(user.CareWorkerId.Value,mar.Value.Route,token) is { } actorError)return await ConflictBlock(marId,"emar.actor_competency_block",actorError,token);
   }
-  if(request.ReadBack is null && configuration.GetValue<bool>("MedicationSafety:ClinicalSafetyApproved"))
+  if(request.ReadBack is null && ClinicalSafetyRulesEnabled())
    return await ConflictBlock(marId,"emar.read_back_missing","Clinical administration requires explicit person, medicine, dose, route, time, indication, allergy and right-to-decline evidence.",token);
   if(request.ReadBack is not null)
   {
@@ -132,14 +155,14 @@ public sealed partial class ProductionEmarController(CareDbContext db,ITenantCon
   var formSafety=formSafetyRows.FirstOrDefault();
   if(outcome=="Administered")
   {
-   if(formSafety is null && configuration.GetValue<bool>("MedicationSafety:ClinicalSafetyApproved"))return await ConflictBlock(marId,"emar.form_safety_missing","Structured form, stock-unit and prescribed quantity instructions require review before clinical administration.",token);
+   if(formSafety is null && ClinicalSafetyRulesEnabled())return await ConflictBlock(marId,"emar.form_safety_missing","Structured form, stock-unit and prescribed quantity instructions require review before clinical administration.",token);
    if(formSafety is not null)
    {
     if(MedicationAdministrationSafetyValidation.Validate(formSafety) is { } formError)return await ConflictBlock(marId,"emar.form_safety_invalid",formError,token);
     if(MedicationAdministrationSafetyValidation.ValidateObservations(formSafety,request.Observations) is { } observationsError)return await ConflictBlock(marId,"emar.form_observations_missing",observationsError,token);
     if(request.DoseQuantity<formSafety.MinimumStockQuantity||request.DoseQuantity>formSafety.MaximumStockQuantity)return await ConflictBlock(marId,"emar.prescribed_quantity_block","Stock quantity is outside the approved prescribed range. Review the order; no unit conversion is inferred.",token);
     if(formSafety.Covert && formSafety.CovertReviewDueAt<=serverNow)return await ConflictBlock(marId,"emar.covert_authorisation_expired","Covert administration authorisation is due for review. Obtain clinical review before administration.",token);
-    if(formSafety.ControlledDrug && !configuration.GetValue<bool>("MedicationSafety:ControlledDrugWorkflowValidated"))return await ConflictBlock(marId,"emar.controlled_drug_gate","The controlled-drug workflow must be approved for this provider before administration. Follow the reviewed person-specific witness requirements.",token);
+    if(formSafety.ControlledDrug && !ControlledDrugWorkflowRulesEnabled())return await ConflictBlock(marId,"emar.controlled_drug_gate","The controlled-drug workflow must be approved for clinical use or explicitly enabled for the scoped synthetic staging simulation.",token);
    }
   }
   var minutes=Math.Abs((occurred-mar.Value.Scheduled).TotalMinutes);
@@ -159,7 +182,7 @@ public sealed partial class ProductionEmarController(CareDbContext db,ITenantCon
    var recent=await RecentPrn(mar.Value.Medication,occurred,token);if(recent.Count>=profile.Value.MaxPrn)return await ConflictBlock(marId,"emar.prn_limit_breach","Maximum PRN doses in 24 hours would be exceeded.",token);if(recent.Last is not null&&(occurred-recent.Last.Value).TotalMinutes<profile.Value.MinInterval)return await ConflictBlock(marId,"emar.prn_interval_breach","Minimum PRN interval has not elapsed.",token);
   }
   var witness=await Witness(request.WitnessUserId,profile.Value.Witness&&outcome=="Administered",mar.Value.Route,token);if(witness.Error is not null){await AuditNow(witness.Error.Contains("own",StringComparison.OrdinalIgnoreCase)?"emar.self_witness_rejected":"emar.witness_missing",marId,token);return BadRequest(new{message=witness.Error});}
-  if(outcome=="Administered" && (profile.Value.Witness && (formSafety?.ControlledDrug==true || configuration.GetValue<bool>("MedicationSafety:ClinicalSafetyApproved"))) && !await HasIndependentAttestation(marId,request,token))
+  if(outcome=="Administered" && (profile.Value.Witness && (formSafety?.ControlledDrug==true || ClinicalSafetyRulesEnabled())) && !await HasIndependentAttestation(marId,request,token))
    return await ConflictBlock(marId,"emar.independent_witness_missing","The selected witness must sign in independently and approve this exact submission before it can be recorded.",token);
   if(outcome=="Administered"&&(profile.Value.Stock is null||profile.Value.Stock<request.DoseQuantity))return await ConflictBlock(marId,"emar.stock_shortage","Insufficient reconciled medication stock.",token);
   var id=Guid.NewGuid();var before=profile.Value.Stock;var after=outcome=="Administered"?before-request.DoseQuantity:before;
@@ -168,7 +191,11 @@ public sealed partial class ProductionEmarController(CareDbContext db,ITenantCon
   return CreatedAtAction(nameof(History),new{marId},new{id,outcome,stockAfter=after,serverRecordedAt=serverNow});
  }
 
- private bool EmarProductionEnabled()=>EmarPilotGate.IsEnabledForBranch(configuration,tenant.BranchId??(tenant.IsOrganizationWide?TenantDefaults.BranchId:Guid.Empty));
+ private bool SyntheticUatEnabled()=>EmarPilotGate.IsSyntheticUatEnabled(configuration,environment.EnvironmentName,tenant.OrganizationId,tenant.BranchId??(tenant.IsOrganizationWide?TenantDefaults.BranchId:Guid.Empty));
+ private bool ClinicalSafetyRulesEnabled()=>configuration.GetValue<bool>("MedicationSafety:ClinicalSafetyApproved")||SyntheticUatEnabled();
+ private bool ControlledDrugWorkflowRulesEnabled()=>configuration.GetValue<bool>("MedicationSafety:ControlledDrugWorkflowValidated")||
+  SyntheticUatEnabled()&&configuration.GetValue<bool>("MedicationSafety:UatControlledDrugSimulationEnabled");
+ private bool EmarProductionEnabled()=>EmarPilotGate.IsEnabledForScope(configuration,environment.EnvironmentName,tenant.OrganizationId,tenant.BranchId??(tenant.IsOrganizationWide?TenantDefaults.BranchId:Guid.Empty));
  private async Task<IActionResult> ConflictBlock(Guid id,string action,string message,CancellationToken token)=>await Block(id,action,message,StatusCodes.Status409Conflict,token);
  private async Task<IActionResult> Block(Guid id,string action,string message,int status,CancellationToken token){await AuditNow(action,id,token);return StatusCode(status,new{message});}
  private async Task AuditNow(string action,Guid id,CancellationToken token){Audit(action,id);await db.SaveChangesAsync(token);}

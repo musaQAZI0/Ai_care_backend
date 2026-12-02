@@ -31,6 +31,36 @@ services:
         value: false
       - key: TestingData__Enabled
         value: false
+      # eMAR remains locked unless an approved pilot is explicitly configured.
+      # Set these in Render only after the named clinical and operational evidence exists.
+      - key: MedicationSafety__EmarProductionEnabled
+        value: false
+      - key: MedicationSafety__PilotBranchId
+        sync: false
+      - key: MedicationSafety__ClinicalSafetyApproved
+        value: false
+      - key: MedicationSafety__DowntimeProcedureValidated
+        value: false
+      - key: MedicationSafety__ControlledDrugWorkflowValidated
+        value: false
+      - key: MedicationSafety__ClinicalSafetyOfficer
+        value: Musa Aamir Qazi
+      - key: MedicationSafety__MedicationSafetyLead
+        sync: false
+      - key: MedicationSafety__ClinicalSafetyCaseReference
+        sync: false
+      - key: MedicationSafety__MedicationUatEvidenceReference
+        sync: false
+      # Staging-only synthetic UAT scope. This never represents clinical approval
+      # and is ignored outside ASPNETCORE_ENVIRONMENT=Staging.
+      - key: MedicationSafety__UatSimulationEnabled
+        value: true
+      - key: MedicationSafety__UatOrganizationId
+        value: c01ae5f9-1a67-464d-a700-d480f12a6401
+      - key: MedicationSafety__UatBranchId
+        value: f505ffb6-dc8f-43b7-998f-c83035e7458d
+      - key: MedicationSafety__UatControlledDrugSimulationEnabled
+        value: true
       - key: Monitoring__SlowRequestThresholdMs
         value: 2000
       - key: Storage__Provider
