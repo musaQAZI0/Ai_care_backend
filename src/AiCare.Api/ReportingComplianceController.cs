@@ -15,11 +15,12 @@ namespace AiCare.Api;
 [ApiController]
 [Authorize(Roles = "Administrator,BackOffice,CareManager,CareCoordinator")]
 [Route("api/phase1/reporting-compliance")]
-public sealed class ReportingComplianceController(
+public sealed partial class ReportingComplianceController(
     CareDbContext db,
     ITenantContext tenant,
     ICurrentUserContext user) : ControllerBase
 {
+    private Guid? reportBranch;
     private static readonly HashSet<string> SupportedMetrics = new(StringComparer.OrdinalIgnoreCase)
     {
         "Service users",
@@ -92,6 +93,14 @@ public sealed class ReportingComplianceController(
             });
         }
 
+        if (request.Filters?.TryGetValue("branchId", out var branchText) == true)
+        {
+            if (!Guid.TryParse(branchText, out var selectedBranch) || selectedBranch == Guid.Empty)
+                return BadRequest(new { message = "A valid report branch is required." });
+            if (!tenant.IsOrganizationWide && selectedBranch != tenant.BranchId) return Forbid();
+            if (!await db.Branches.AnyAsync(b => b.Id == selectedBranch && b.OrganizationId == tenant.OrganizationId, cancellationToken)) return NotFound();
+            reportBranch = selectedBranch;
+        }
         if (!TryParseFilters(request.Filters, out var range, out var filterError))
         {
             return BadRequest(new { message = filterError });
@@ -265,27 +274,6 @@ public sealed class ReportingComplianceController(
 
         return changed == 0 ? NotFound() : NoContent();
     }
-    [HttpGet("evidence-pack.csv")]
-    public async Task<IActionResult> EvidencePack(CancellationToken cancellationToken)
-    {
-        var rows = await Evidence(cancellationToken);
-        var csv = new StringBuilder("domain,requirement,evidence_type,evidence_reference,status,owner,review_due_at\n");
-        foreach (var evidence in rows)
-        {
-            csv.Append(Escape(evidence.Domain)).Append(',')
-                .Append(Escape(evidence.Requirement)).Append(',')
-                .Append(Escape(evidence.EvidenceType)).Append(',')
-                .Append(Escape(evidence.EvidenceReference)).Append(',')
-                .Append(Escape(evidence.Status)).Append(',')
-                .Append(Escape(evidence.Owner)).Append(',')
-                .Append(evidence.ReviewDueAt?.ToString("O") ?? string.Empty)
-                .Append('\n');
-        }
-
-        Audit("compliance_evidence_pack.exported", "ComplianceEvidence", null);
-        await db.SaveChangesAsync(cancellationToken);
-        return File(Encoding.UTF8.GetBytes(csv.ToString()), "text/csv", "compliance-evidence-pack.csv");
-    }
 
     private async Task<bool> CatalogueAllowed(Guid id, CancellationToken cancellationToken)
     {
@@ -362,7 +350,7 @@ public sealed class ReportingComplianceController(
         }
 
         var normalized = new Dictionary<string, string>(filters, StringComparer.OrdinalIgnoreCase);
-        var unsupported = normalized.Keys.Where(key => key is not ("period" or "from" or "to")).ToArray();
+        var unsupported = normalized.Keys.Where(key => key is not ("period" or "from" or "to" or "branchId")).ToArray();
         if (unsupported.Length > 0)
         {
             error = $"Unsupported report filters: {string.Join(", ", unsupported)}.";
@@ -382,6 +370,8 @@ public sealed class ReportingComplianceController(
         {
             range = period!.Trim().ToLowerInvariant() switch
             {
+                "today" => new ReportDateRange(new DateTimeOffset(now.Year, now.Month, now.Day, 0, 0, 0, TimeSpan.Zero), now),
+                "current month" => new ReportDateRange(new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero), now),
                 "last 7 days" => new ReportDateRange(now.AddDays(-7), now),
                 "last 30 days" => new ReportDateRange(now.AddDays(-30), now),
                 "this month" => new ReportDateRange(new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero), now),
@@ -529,8 +519,8 @@ public sealed class ReportingComplianceController(
         command.CommandText = sql;
         command.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
         Add(command, "organization", tenant.OrganizationId);
-        Add(command, "branch", tenant.BranchId ?? TenantDefaults.BranchId);
-        Add(command, "organizationWide", tenant.IsOrganizationWide);
+        Add(command, "branch", reportBranch ?? tenant.BranchId ?? TenantDefaults.BranchId);
+        Add(command, "organizationWide", reportBranch is null && tenant.IsOrganizationWide);
         Add(command, "actor", user.UserName);
         return command;
     }
@@ -562,10 +552,12 @@ public sealed class ReportingComplianceController(
     private static string Clean(string? value, string fallback) =>
         string.IsNullOrWhiteSpace(value) ? fallback : value.Trim();
 
-    private static string Escape(string value) =>
-        value.Contains(',') || value.Contains('"')
-            ? $"\"{value.Replace("\"", "\"\"")}\""
-            : value;
+    private static string Escape(string value)
+    {
+        var first = value.TrimStart(' ', '\t', '\r', '\n');
+        if (first.Length > 0 && "=+-@".Contains(first[0])) value = "'" + value;
+        return "\"" + value.Replace("\"", "\"\"") + "\"";
+    }
 
     private sealed record ReportDateRange(DateTimeOffset From, DateTimeOffset To);
 }
