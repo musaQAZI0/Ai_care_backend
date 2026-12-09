@@ -37,6 +37,7 @@ builder.Services.AddCors(options =>
 
         policy
             .WithOrigins(allowedOrigins)
+            .WithExposedHeaders("Content-Disposition", "X-AiCare-Export-Id", "X-AiCare-Content-SHA256", "X-AiCare-Row-Count")
             .AllowAnyHeader()
             .AllowAnyMethod();
     });
