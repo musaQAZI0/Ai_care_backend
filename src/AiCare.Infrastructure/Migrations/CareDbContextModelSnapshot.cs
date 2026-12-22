@@ -1236,6 +1236,9 @@ namespace AiCare.Infrastructure.Migrations
 
             modelBuilder.Entity("AiCare.Domain.RetentionPolicy", b =>
                 {
+                    b.Property<int?>("CalendarYears").HasColumnType("integer");
+                    b.Property<string>("StartEvent").HasColumnType("text");
+                    b.Property<string>("ApprovalReference").HasColumnType("text");
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");

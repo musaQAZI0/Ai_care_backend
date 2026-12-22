@@ -39,6 +39,12 @@ public sealed class DataGovernanceController(
         if (request.DispositionAction is not ("Review" or "Anonymize" or "Delete")) return BadRequest(new { message = "Disposition action must be Review, Anonymize, or Delete." });
         if (request.ReviewDueAt <= DateTimeOffset.UtcNow) return BadRequest(new { message = "Review due date must be in the future." });
 
+        if (request.CalendarYears is not null && (request.CalendarYears is < 1 or > 100 ||
+            request.StartEvent != "CareClosure" || request.DispositionAction != "Review" ||
+            string.IsNullOrWhiteSpace(request.ApprovalReference) || dataCategory != "CareRecords"))
+            return BadRequest(new { message = "Calendar care retention requires CareRecords, CareClosure, Review and an approval reference." });
+        if (request.CalendarYears is null && (request.StartEvent is not null || request.ApprovalReference is not null))
+            return BadRequest(new { message = "Calendar retention fields must be supplied together." });
         var existing = await db.RetentionPolicies.FirstOrDefaultAsync(
             x => x.OrganizationId == tenant.OrganizationId && x.DataCategory == dataCategory, ct);
         var policy = new RetentionPolicy(
@@ -51,7 +57,7 @@ public sealed class DataGovernanceController(
             request.ReviewDueAt,
             DateTimeOffset.UtcNow,
             tenant.OrganizationId,
-            tenant.BranchId);
+            tenant.BranchId, request.CalendarYears, request.StartEvent, request.ApprovalReference?.Trim());
 
         if (existing is null) db.RetentionPolicies.Add(policy);
         else db.Entry(existing).CurrentValues.SetValues(policy);
@@ -59,6 +65,39 @@ public sealed class DataGovernanceController(
         AddAudit("governance.retention_policy_updated", nameof(RetentionPolicy), policy.Id);
         await db.SaveChangesAsync(ct);
         return Ok(policy);
+    }
+
+    [HttpGet("service-users/{serviceUserId:guid}/retention")]
+    public async Task<IActionResult> RetentionStatus(Guid serviceUserId, CancellationToken ct)
+    {
+        if (!IsGovernanceStaff()) return Forbid();
+        var person = await db.ServiceUsers.AsNoTracking().FirstOrDefaultAsync(x => x.Id == serviceUserId && x.OrganizationId == tenant.OrganizationId, ct);
+        if (person is null || !tenant.CanAccess(person.OrganizationId, person.BranchId)) return NotFound();
+        return Ok(await EvaluateRetention(person, ct));
+    }
+
+    private async Task<CareRetentionResult> EvaluateRetention(ServiceUser person, CancellationToken ct)
+    {
+        if (!IsPostgres()) return new("HoldCheckUnavailable", null);
+        var policy = await db.RetentionPolicies.AsNoTracking().FirstOrDefaultAsync(x => x.OrganizationId == tenant.OrganizationId &&
+            x.DataCategory == "CareRecords" && (x.BranchId == null || x.BranchId == person.BranchId), ct);
+        var record = await db.PersonRecords.AsNoTracking().FirstOrDefaultAsync(x => x.ServiceUserId == person.Id && x.OrganizationId == tenant.OrganizationId, ct);
+        if (record?.DischargedAt is DateTimeOffset closure && person.DateOfBirth.AddYears(18) > DateOnly.FromDateTime(closure.UtcDateTime))
+            return new("SeparateChildrensScheduleRequired", null);
+        if (await db.Incidents.AnyAsync(x => x.OrganizationId == tenant.OrganizationId && x.ServiceUserId == person.Id && x.Status != "Closed", ct))
+            return new("OpenIncident", null);
+        var lastVisit = await db.Visits.Where(x => x.OrganizationId == tenant.OrganizationId && x.ServiceUserId == person.Id && x.Status != VisitStatus.Cancelled)
+            .Select(x => (DateTimeOffset?)x.StartsAt).MaxAsync(ct);
+        var lastNote = await db.CareNotes.Where(x => x.OrganizationId == tenant.OrganizationId && x.ServiceUserId == person.Id)
+            .Select(x => (DateTimeOffset?)x.CreatedAt).MaxAsync(ct);
+        var lastObservation = await db.HealthObservations.Where(x => x.OrganizationId == tenant.OrganizationId && x.ServiceUserId == person.Id)
+            .Select(x => (DateTimeOffset?)x.RecordedAt).MaxAsync(ct);
+        var lastIncident = await db.Incidents.Where(x => x.OrganizationId == tenant.OrganizationId && x.ServiceUserId == person.Id)
+            .Select(x => (DateTimeOffset?)x.ReportedAt).MaxAsync(ct);
+        var lastUse = new[] { lastVisit, lastNote, lastObservation, lastIncident }.Max();
+        // Unknown hold infrastructure cannot establish disposal/review eligibility.
+        var hold = await HasActiveLegalHold(person.Id, ct);
+        return CareRetention.Evaluate(policy, person.Status, record?.DischargedAt, record?.AdmittedAt, lastUse, hold, DateTimeOffset.UtcNow);
     }
 
     [HttpGet("service-users/{serviceUserId:guid}/export")]
@@ -120,6 +159,10 @@ public sealed class DataGovernanceController(
             return Conflict(new { message = "An active legal hold prevents anonymisation or disposal." });
         if (string.Equals(person.Status, "Active", StringComparison.OrdinalIgnoreCase))
             return Conflict(new { message = "Active service users cannot be anonymized. Complete discharge/closure first." });
+
+        var retention = await EvaluateRetention(person, ct);
+        if (!retention.ReviewEligible || await db.RetentionPolicies.AnyAsync(x => x.OrganizationId == tenant.OrganizationId && x.DataCategory == "CareRecords" && x.DispositionAction == "Review", ct))
+            return Conflict(new { message = "Retention must permit disposition; elapsed review-only policies do not authorize anonymisation.", retention });
 
         var now = DateTimeOffset.UtcNow;
         if (await db.Visits.AnyAsync(x => x.OrganizationId == tenant.OrganizationId && x.ServiceUserId == serviceUserId && x.StartsAt > now, ct))
@@ -245,6 +288,9 @@ public sealed record UpsertRetentionPolicyRequest(
     string LegalBasis,
     string DispositionAction,
     bool IsActive,
-    DateTimeOffset ReviewDueAt);
+    DateTimeOffset ReviewDueAt,
+    int? CalendarYears = null,
+    string? StartEvent = null,
+    string? ApprovalReference = null);
 
 public sealed record AnonymizeServiceUserRequest(string Confirmation, string Reason);

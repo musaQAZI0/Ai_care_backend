@@ -10,7 +10,10 @@ public sealed record RetentionPolicy(
     DateTimeOffset ReviewDueAt,
     DateTimeOffset UpdatedAt,
     Guid OrganizationId,
-    Guid? BranchId = null);
+    Guid? BranchId = null,
+    int? CalendarYears = null,
+    string? StartEvent = null,
+    string? ApprovalReference = null);
 
 public sealed record DataGovernanceRequest(
     Guid Id,
