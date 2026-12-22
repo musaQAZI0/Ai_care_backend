@@ -28,3 +28,17 @@ No approved encrypted off-site archive destination or its credentials are config
 Before enabling daily runs, supply an approved destination, retained-key recovery arrangement, permitted storage region, host/scheduler access and scoped database/object read credentials through the secret manager. Decide exact archive lifecycle semantics: 14 days readily accessible plus five calendar months of archive storage is not the same as keeping five monthly snapshots. Configure coverage/failure alerts and validate a real scheduled run and coordinated recovery before declaring the service active.
 
 No new paid resources, recurring external jobs, deletion schedules or secret values are created by this candidate.
+
+## Verified candidate evidence
+
+Candidate commit: `d3be174` (implementation and initial release notes). The combined focused run passed 28/28 checks; the subsequently expanded PostgreSQL retention regression passed 1/1. These are overlapping runs, not 29 distinct tests. Evidence is in `tmp/integration-verification-20261222/calendar-retention-combined.log` and `calendar-retention-expanded.log` in the parent workspace. All records were synthetic.
+
+## Remaining activation checklist
+
+- Hosting operator: identify the authorized schema-migration procedure and capture a recoverable database backup before applying `20261222140000_AddCalendarCareRetention`. Rehearse against a synthetic database, then release compatible application code. Preserve the added columns during any application rollback.
+- Azido administrator: complete normal MFA enrollment at the application sign-in page. Recheck `/api/auth/me` against the intended synthetic Azido organization before saving any policy. Do not use an enrollment-pending token.
+- Policy owner: supply the actual approval reference, review date, named owner and applicable tenant/branch. Do not copy synthetic approval text into a real policy.
+- Backup owner: identify the approved archive provider/repository, region and scheduler host. Configure scoped credentials in the hosting secret manager, with an independently recoverable encryption key. Do not send credentials in chat.
+- Operations: demonstrate one scheduled database-plus-object backup, failure alert delivery, exact archive lifecycle, and a coordinated synthetic restore with access/audit checks. Record measured recovery time and data-loss window for owner acceptance.
+
+No hosting access, archive destination or MFA completion was inferred from local test success. Automated backup activation and live retention sign-off remain open.
