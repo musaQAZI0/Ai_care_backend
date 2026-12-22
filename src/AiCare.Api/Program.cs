@@ -1758,9 +1758,10 @@ phase1.MapGet("/documents/{id:guid}/download-url", async (Guid id, HttpRequest r
         return Results.Ok(new { provider = "Local", url = $"{request.Scheme}://{request.Host}/api/phase1/documents/{id}/content" });
     }
 
-    var signedUrl = await CreateSupabaseSignedUrl(document.StoragePath, configuration, httpClientFactory);
+    var signedUrl = await PrivateDocumentSigning.CreateAsync(document.StoragePath, configuration, httpClientFactory, request.HttpContext.RequestAborted);
     AddAudit(context, tenant, currentUser, "document.download_url_issued", nameof(DocumentItem), document.Id, branchId: document.BranchId);
     await context.SaveChangesAsync();
+    request.HttpContext.Response.Headers.CacheControl = "no-store";
     return Results.Ok(new { provider = "Supabase", url = signedUrl, expiresInSeconds = 900 });
 });
 phase1.MapGet("/documents/{id:guid}/content", (Guid id, CareDbContext context, IWebHostEnvironment environment, ITenantContext tenant, ICurrentUserContext currentUser) =>
@@ -4144,38 +4145,6 @@ static async Task DeleteUploadedDocumentAsync(string storagePath, IConfiguration
         throw new InvalidOperationException("Document metadata could not be saved and the uploaded object could not be cleaned up.");
 }
 
-static async Task<string> CreateSupabaseSignedUrl(string storagePath, IConfiguration configuration, IHttpClientFactory httpClientFactory)
-{
-    var supabaseUrl = configuration["Supabase:Url"];
-    var serviceRoleKey = configuration["Supabase:ServiceRoleKey"];
-    var (bucket, objectKey) = ParseSupabaseStoragePath(storagePath);
-
-    if (string.IsNullOrWhiteSpace(supabaseUrl) || string.IsNullOrWhiteSpace(serviceRoleKey))
-    {
-        throw new InvalidOperationException("Supabase signed URLs require Supabase:Url and Supabase:ServiceRoleKey.");
-    }
-
-    var requestUrl = $"{supabaseUrl.TrimEnd('/')}/storage/v1/object/sign/{bucket}/{Uri.EscapeDataString(objectKey).Replace("%2F", "/", StringComparison.Ordinal)}";
-    var client = httpClientFactory.CreateClient();
-    using var request = new HttpRequestMessage(HttpMethod.Post, requestUrl)
-    {
-        Content = JsonContent.Create(new { expiresIn = 900 })
-    };
-    request.Headers.TryAddWithoutValidation("apikey", serviceRoleKey);
-    request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {serviceRoleKey}");
-
-    using var response = await client.SendAsync(request);
-    var detail = await response.Content.ReadAsStringAsync();
-    if (!response.IsSuccessStatusCode)
-    {
-        throw new InvalidOperationException($"Supabase signed URL failed: {(int)response.StatusCode} {detail}");
-    }
-
-    using var payload = System.Text.Json.JsonDocument.Parse(detail);
-    var signedPath = payload.RootElement.GetProperty("signedURL").GetString()
-        ?? throw new InvalidOperationException("Supabase signed URL response did not include signedURL.");
-    return $"{supabaseUrl.TrimEnd('/')}{signedPath}";
-}
 
 public sealed record TimelineItem(string Type, string Title, string Detail, DateTimeOffset When);
 public sealed record GenerateReportRequest(string Name, string Format);

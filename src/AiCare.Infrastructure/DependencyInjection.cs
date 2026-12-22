@@ -41,6 +41,8 @@ public static class DependencyInjection
         });
         services.AddHttpClient<IResendEmailClient, ResendEmailClient>(client =>
             client.Timeout = TimeSpan.FromSeconds(30));
+        services.AddHttpClient("PrivateDocumentStorage", client => client.Timeout = TimeSpan.FromSeconds(30)).RemoveAllLoggers()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddScoped<IEmailDeliveryStore, EmailDeliveryStore>();
         services.AddScoped<IResendWebhookProcessor, ResendWebhookProcessor>();
         services.AddScoped<IAccountingProvider, SageAccountingProvider>();
