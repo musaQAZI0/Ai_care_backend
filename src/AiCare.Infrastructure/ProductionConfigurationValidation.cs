@@ -29,6 +29,22 @@ public static class ProductionConfigurationValidator
         }
 
         var errors = new List<string>();
+        if (configuration.GetValue<bool>("Push:Enabled"))
+        {
+            if (!BrowserPushSecurity.Configured(configuration)) errors.Add("Push requires valid Firebase web settings and a separate FID-encryption key.");
+            if (!configuration.GetSection("Push:AllowedBranchIds").GetChildren().Any(x => Guid.TryParse(x.Value, out var id) && id != Guid.Empty))
+                errors.Add("Push requires an explicit approved branch allow-list.");
+        }
+        if (configuration.GetValue<bool>("PilotSeed:Enabled"))
+            errors.Add("PilotSeed:Enabled must be false in Production.");
+        if (configuration.GetValue<bool>("Integrations:SandboxEnabled"))
+            errors.Add("Integrations:SandboxEnabled must be false in Production.");
+        if (configuration.GetValue<bool>("EmailQueue:Enabled"))
+        {
+            RequireHttpsUrl(configuration["EmailQueue:QueueUrl"], "EmailQueue:QueueUrl", errors);
+            RequireHttpsUrl(configuration["EmailQueue:DeadLetterQueueUrl"], "EmailQueue:DeadLetterQueueUrl", errors);
+            Require(configuration["Resend:WebhookSigningSecret"], "Resend:WebhookSigningSecret", errors);
+        }
 
         Require(configuration.GetConnectionString("DefaultConnection"), "ConnectionStrings:DefaultConnection", errors);
         Require(configuration["JwtOptions:Issuer"], "JwtOptions:Issuer", errors);
@@ -106,6 +122,10 @@ public static class ProductionConfigurationValidator
         {
             errors.Add("Monitoring:Enabled must be true in Production.");
         }
+        if(!configuration.GetValue<bool>("Monitoring:DurableAlertsEnabled"))
+            errors.Add("Monitoring:DurableAlertsEnabled must be true in Production.");
+        if(!ProductionAlertPrivacy.IsDestination(configuration["Monitoring:AlertWebhookUrl"],out _))
+            errors.Add("Monitoring:AlertWebhookUrl must be a non-loopback HTTPS URL without user information or fragments.");
         Require(configuration["Monitoring:Provider"], "Monitoring:Provider", errors);
         Require(configuration["Monitoring:AlertContact"], "Monitoring:AlertContact", errors);
 
