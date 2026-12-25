@@ -7,7 +7,9 @@ public static class BrowserPushSecurity
 {
     public const string ConsentVersion = "generic-v1";
     public static bool BranchAllowed(IConfiguration c, Guid branch) => branch != Guid.Empty &&
-        c.GetSection("Push:AllowedBranchIds").GetChildren().Any(x => Guid.TryParse(x.Value, out var id) && id == branch);
+        (AllBranchesAllowed(c) || c.GetSection("Push:AllowedBranchIds").GetChildren().Any(x => Guid.TryParse(x.Value, out var id) && id == branch));
+    public static bool AllBranchesAllowed(IConfiguration c) =>
+        bool.TryParse(c["Push:AllowAllBranches"], out var allowed) && allowed;
     public static bool FidValid(string? fid) => fid is { Length: 22 } &&
         fid.All(x => char.IsAsciiLetterOrDigit(x) || x is '-' or '_');
     public static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
