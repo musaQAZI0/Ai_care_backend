@@ -19,6 +19,30 @@ public sealed class BrowserPushTests
         Assert.False(BrowserPushSecurity.Configured(c)); Assert.False(BrowserPushSecurity.BranchAllowed(c, Guid.NewGuid()));
     }
 
+    [Theory]
+    [InlineData("true", true)]
+    [InlineData("false", false)]
+    [InlineData("invalid", false)]
+    [InlineData(null, false)]
+    public void AllBranchModeRequiresExplicitApproval(string? setting, bool expected)
+    {
+        var c = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        { ["Push:AllowAllBranches"] = setting }).Build();
+        Assert.Equal(expected, BrowserPushSecurity.BranchAllowed(c, Guid.NewGuid()));
+        Assert.Equal(expected, BrowserPushSecurity.BranchAllowed(c, Guid.NewGuid()));
+        Assert.False(BrowserPushSecurity.BranchAllowed(c, Guid.Empty));
+    }
+
+    [Fact]
+    public void ExplicitBranchAllowListStillWorks()
+    {
+        var branch = Guid.NewGuid();
+        var c = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        { ["Push:AllowAllBranches"] = "false", ["Push:AllowedBranchIds:0"] = branch.ToString() }).Build();
+        Assert.True(BrowserPushSecurity.BranchAllowed(c, branch));
+        Assert.False(BrowserPushSecurity.BranchAllowed(c, Guid.NewGuid()));
+    }
+
     [Fact]
     public void StoredFidUsesRetainedKeyAndBoundOwnerContext()
     {
