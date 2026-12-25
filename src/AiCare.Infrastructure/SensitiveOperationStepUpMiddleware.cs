@@ -52,8 +52,16 @@ public sealed record Rule(string Purpose, string Scope)
     {
         var method = request.Method; var path = (request.Path.Value ?? "").TrimEnd('/').ToLowerInvariant();
         bool Has(string value) => path.Contains(value); bool Ends(string value) => path.EndsWith(value);
+        if (method == "POST" && path.StartsWith("/api/phase1/account-invitations/", StringComparison.Ordinal) && Ends("/reissue"))
+            return new("admin", "account.invitation.reissue");
+        if(method=="POST" && path.StartsWith("/api/phase1/email-deliveries/",StringComparison.Ordinal) && Ends("/recovery-review"))
+            return new("admin","email.recovery");
+        if (path.StartsWith("/api/phase1/finance/gnucash/", StringComparison.Ordinal) &&
+            (method == "POST" || method == "GET" && Ends("/download"))) return new("export", "gnucash.export");
         if (method == "POST" && (path is "/api/phase1/reports/generate" or "/api/phase1/reports/builder" || Has("/report-runs"))) return new("export", "report.generate");
         if (method == "GET" && ((Has("report") && (Ends(".pdf") || Ends(".csv"))) || (Has("payroll-runs") && Ends("/export")))) return new("export", "report.export");
+        if (method == "GET" && Has("/reporting-compliance/evidence-packs/") && Ends("/download")) return new("export", "report.export");
+        if (method == "GET" && Ends("/finance/management/profit-and-loss") && request.Query["format"] == "csv") return new("export", "report.export");
         if (method == "POST" && Has("/payroll-runs/") && Ends("/approve")) return new("payroll", "payroll.approve");
         if (method == "POST" && path == "/api/phase1/admin/users") return new("admin", "admin.user.create");
         if (method == "PATCH" && Has("/admin/users/") && Ends("/role")) return new("admin", "admin.role.change");
