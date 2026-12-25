@@ -32,8 +32,8 @@ public static class ProductionConfigurationValidator
         if (configuration.GetValue<bool>("Push:Enabled"))
         {
             if (!BrowserPushSecurity.Configured(configuration)) errors.Add("Push requires valid Firebase web settings and a separate FID-encryption key.");
-            if (!configuration.GetSection("Push:AllowedBranchIds").GetChildren().Any(x => Guid.TryParse(x.Value, out var id) && id != Guid.Empty))
-                errors.Add("Push requires an explicit approved branch allow-list.");
+            if (!BrowserPushSecurity.AllBranchesAllowed(configuration) && !configuration.GetSection("Push:AllowedBranchIds").GetChildren().Any(x => Guid.TryParse(x.Value, out var id) && id != Guid.Empty))
+                errors.Add("Push requires an explicit approved branch allow-list or explicit all-branch approval.");
         }
         if (configuration.GetValue<bool>("PilotSeed:Enabled"))
             errors.Add("PilotSeed:Enabled must be false in Production.");
